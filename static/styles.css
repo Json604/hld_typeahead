@@ -1,0 +1,169 @@
+:root {
+  --bg: #f4f5f7;
+  --panel: #ffffff;
+  --ink: #1f2430;
+  --muted: #8a909c;
+  --line: #e3e6ea;
+  --accent: #2f6df6;
+  --accent-soft: #eaf1ff;
+  --shadow: 0 8px 24px rgba(31, 36, 48, 0.08);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.topbar {
+  padding: 36px 20px 8px;
+  text-align: center;
+}
+.topbar h1 { margin: 0; font-size: 28px; letter-spacing: -0.02em; }
+.tagline { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+
+main {
+  max-width: 640px;
+  margin: 24px auto;
+  padding: 0 20px;
+}
+
+.search-row { display: flex; gap: 10px; align-items: stretch; }
+
+.search-box { position: relative; flex: 1; }
+
+#q {
+  width: 100%;
+  padding: 13px 15px;
+  font-size: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  outline: none;
+  transition: border-color .15s, box-shadow .15s;
+}
+#q:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+button#go {
+  padding: 0 20px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--accent);
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+}
+button#go:hover { background: #265ad6; }
+button#go:active { transform: translateY(1px); }
+
+.suggestions {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 6px;
+  position: absolute;
+  left: 0; right: 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  z-index: 20;
+  max-height: 360px;
+  overflow-y: auto;
+}
+.suggestions li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 11px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.suggestions li .text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggestions li .count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.suggestions li.active,
+.suggestions li:hover { background: var(--accent-soft); }
+.suggestions li .match { color: var(--accent); font-weight: 600; }
+
+.mode {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.spinner {
+  position: absolute;
+  right: 14px; top: 50%;
+  width: 15px; height: 15px;
+  margin-top: -8px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin .6s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.result {
+  margin-top: 16px;
+  padding: 12px 14px;
+  background: #eef8f0;
+  border: 1px solid #cfe9d6;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.result b { color: #1f7a3d; }
+
+.error {
+  margin-top: 16px;
+  padding: 12px 14px;
+  background: #fdecea;
+  border: 1px solid #f5c6bf;
+  border-radius: 10px;
+  color: #b3261e;
+  font-size: 14px;
+}
+
+.trending { margin-top: 40px; }
+.trending h2 { font-size: 16px; margin-bottom: 10px; }
+.trending-list {
+  margin: 0; padding-left: 0; list-style: none;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.trending-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+.trending-list li:first-child { border-top: none; }
+.trending-list li:hover { background: var(--accent-soft); }
+.trending-list .rank { color: var(--muted); width: 18px; font-variant-numeric: tabular-nums; }
+.trending-list .q { flex: 1; }
+.trending-list .delta { font-size: 12px; color: #1f7a3d; }
+.trending-list .muted, .muted { color: var(--muted); cursor: default; }
+
+.stats {
+  max-width: 640px;
+  margin: 30px auto 50px;
+  padding: 0 20px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.hidden { display: none !important; }

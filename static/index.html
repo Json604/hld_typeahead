@@ -1,3 +1,56 @@
 <!doctype html>
-<title>Search Typeahead</title>
-<p>UI lands in the next commit. API is up — try <code>/suggest?q=app</code>.</p>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Search Typeahead</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>Search Typeahead</h1>
+    <p class="tagline">Type a prefix — suggestions are ranked by search popularity.</p>
+  </header>
+
+  <main>
+    <section class="search-block">
+      <div class="search-row">
+        <div class="search-box">
+          <input
+            id="q"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Search…"
+            aria-label="Search"
+            aria-expanded="false"
+            aria-controls="suggestions"
+            role="combobox" />
+          <div id="spinner" class="spinner hidden" aria-hidden="true"></div>
+          <ul id="suggestions" class="suggestions hidden" role="listbox"></ul>
+        </div>
+        <button id="go" type="button">Search</button>
+      </div>
+
+      <label class="mode">
+        <input type="checkbox" id="mode" />
+        recency-aware ranking (trending)
+      </label>
+
+      <div id="error" class="error hidden" role="alert"></div>
+      <div id="result" class="result hidden" aria-live="polite"></div>
+    </section>
+
+    <section class="trending">
+      <h2>Trending now</h2>
+      <ol id="trending-list" class="trending-list">
+        <li class="muted">No trend data yet — submit a few searches.</li>
+      </ol>
+    </section>
+  </main>
+
+  <footer id="stats" class="stats"></footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
