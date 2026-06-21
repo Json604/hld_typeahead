@@ -37,9 +37,16 @@ class SearchBody(BaseModel):
 
 
 @app.get("/suggest")
-def suggest(q: str = Query(default="", description="prefix to complete")):
-    """Return up to MAX_SUGGESTIONS queries matching the prefix, count desc."""
-    return {"query": q, "suggestions": svc().suggest(q)}
+def suggest(
+    q: str = Query(default="", description="prefix to complete"),
+    mode: str = Query(default="basic", pattern="^(basic|enhanced)$"),
+):
+    """Return up to MAX_SUGGESTIONS queries matching the prefix, count desc.
+
+    mode=basic    -> all-time popularity (the 60% version)
+    mode=enhanced -> recency-aware ranking (the trending version)
+    """
+    return {"query": q, "mode": mode, "suggestions": svc().suggest(q, mode=mode)}
 
 
 @app.post("/search")
@@ -49,6 +56,35 @@ def search(body: SearchBody):
         return svc().record_search(body.query)
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"error": str(exc)})
+
+
+@app.get("/cache/route")
+def cache_route(q: str = Query(..., description="prefix/key to look up")):
+    """Debug: which cache node owns this key, and is it currently a hit?"""
+    from app.service import normalize
+    key = svc()._cache_key(normalize(q), "basic")
+    return svc().cache.route(key)
+
+
+def _sample_keys() -> list[str]:
+    """Representative cache keys (1- and 2-char prefixes) to measure key movement."""
+    import string
+    letters = string.ascii_lowercase
+    keys = [svc()._cache_key(a, "basic") for a in letters]
+    keys += [svc()._cache_key(a + b, "basic") for a in letters for b in letters]
+    return keys
+
+
+@app.post("/cache/nodes/{name}")
+def add_cache_node(name: str):
+    """Add a cache node and report how many sample keys had to move."""
+    return svc().cache.add_node(name, sample_keys=_sample_keys())
+
+
+@app.delete("/cache/nodes/{name}")
+def remove_cache_node(name: str):
+    """Remove a cache node and report how many sample keys had to move."""
+    return svc().cache.remove_node(name, sample_keys=_sample_keys())
 
 
 @app.get("/stats")
