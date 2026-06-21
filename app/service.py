@@ -9,6 +9,7 @@ from __future__ import annotations
 import threading
 
 from app import config
+from app.batch_writer import BatchWriter
 from app.cache.cluster import CacheCluster
 from app.cache.node import _MISS
 from app.db import Store
@@ -26,6 +27,11 @@ class SuggestionService:
         self.trie = trie
         self.cache = cache or CacheCluster()
         self._lock = threading.Lock()
+        self.writer = BatchWriter(
+            self._flush_batch,
+            max_size=config.BATCH_MAX_SIZE,
+            interval=config.BATCH_FLUSH_INTERVAL,
+        )
 
     @classmethod
     def bootstrap(cls) -> "SuggestionService":
@@ -67,25 +73,34 @@ class SuggestionService:
         self.cache.invalidate(self._cache_key("", "enhanced"))
 
     def record_search(self, query: str) -> dict:
-        """Submit a search: persist the +1 and refresh the index.
+        """Submit a search: buffer the +1 (the batch writer persists it) and
+        return the dummy response plus the best-known count.
 
-        Returns the dummy response the assignment asks for plus the new count.
-        If the query is new it is inserted with a starting count of 1.
+        The write does NOT hit SQLite synchronously — it goes into the batch
+        buffer. The count we report folds in whatever is still buffered for this
+        query so the UI shows the increment immediately even before the flush.
         """
         q = normalize(query)
         if not q:
             raise ValueError("empty query")
+        self.writer.add(q)
+        count = self.trie.count_of(q) + self.writer.pending(q)
+        return {"status": "Searched", "query": q, "count": count}
+
+    def _flush_batch(self, increments: dict[str, int]) -> None:
+        """Called by the batch writer: persist aggregated increments, then
+        refresh the trie and drop stale cache entries for the touched queries."""
         with self._lock:
-            updated = self.store.apply_increments({q: 1})
+            updated = self.store.apply_increments(increments)
         for query_text, new_count in updated:
             self.trie.update(query_text, new_count)
-        self._invalidate_prefixes(q)
-        new_count = self.trie.count_of(q)
-        return {"status": "Searched", "query": q, "count": new_count}
+        for q in increments:
+            self._invalidate_prefixes(q)
 
     def stats(self) -> dict:
         return {
             "store": self.store.stats(),
             "trie_terms": self.trie.size(),
             "cache": self.cache.stats(),
+            "batch": self.writer.stats(),
         }

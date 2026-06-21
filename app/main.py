@@ -21,7 +21,9 @@ state: dict = {}
 async def lifespan(app: FastAPI):
     # Build the in-memory index from SQLite once at startup.
     state["svc"] = SuggestionService.bootstrap()
+    state["svc"].writer.start()
     yield
+    state["svc"].writer.stop()   # drains the buffer before exit
     state["svc"].store.close()
 
 
@@ -85,6 +87,13 @@ def add_cache_node(name: str):
 def remove_cache_node(name: str):
     """Remove a cache node and report how many sample keys had to move."""
     return svc().cache.remove_node(name, sample_keys=_sample_keys())
+
+
+@app.post("/flush")
+def flush():
+    """Force the batch writer to drain now (handy for demos/benchmarks)."""
+    rows = svc().writer.flush()
+    return {"flushed_rows": rows}
 
 
 @app.get("/stats")

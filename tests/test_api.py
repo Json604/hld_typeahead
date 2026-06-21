@@ -14,6 +14,7 @@ def client():
     fd, path = tempfile.mkstemp(suffix=".db")
     os.close(fd)
     config.DB_PATH = path
+    config.BATCH_MAX_SIZE = 1   # flush every search so assertions see it immediately
     store = Store(path)
     store.bulk_upsert([
         ("apple", 100), ("application", 90), ("apply", 80), ("app", 70),
