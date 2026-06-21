@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Search Typeahead System — Project Report</title>
+<style>
+  @page { size: A4; margin: 16mm 15mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #1f2430; line-height: 1.5; font-size: 11.5px; margin: 0;
+  }
+  h1 { font-size: 23px; margin: 0 0 2px; letter-spacing: -0.02em; }
+  h2 { font-size: 15px; margin: 22px 0 8px; padding-bottom: 4px;
+       border-bottom: 2px solid #2f6df6; color: #15233f; }
+  h3 { font-size: 12.5px; margin: 14px 0 5px; color: #15233f; }
+  p, li { margin: 5px 0; }
+  code { font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+         background: #f1f3f6; padding: 1px 4px; border-radius: 4px; font-size: 10.5px; }
+  pre { background: #0f1729; color: #e6edf7; padding: 12px 14px; border-radius: 8px;
+        font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 9.6px;
+        line-height: 1.4; overflow: hidden; white-space: pre; }
+  .meta { color: #6b7280; font-size: 10.5px; margin: 2px 0 0; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 10.5px; }
+  th, td { border: 1px solid #d8dde5; padding: 5px 8px; text-align: left; vertical-align: top; }
+  th { background: #eef2fb; }
+  .num { font-variant-numeric: tabular-nums; }
+  .pill { display: inline-block; background: #eaf1ff; color: #2f6df6; border-radius: 20px;
+          padding: 1px 9px; font-size: 10px; font-weight: 600; }
+  .two { display: flex; gap: 14px; }
+  .two > div { flex: 1; }
+  figure { margin: 10px 0; }
+  figure img { width: 100%; border: 1px solid #e3e6ea; border-radius: 8px; }
+  figcaption { color: #6b7280; font-size: 10px; margin-top: 4px; text-align: center; }
+  .callout { background: #fbfaf0; border: 1px solid #ece6c2; border-radius: 8px;
+             padding: 8px 11px; margin: 8px 0; }
+  .page-break { page-break-before: always; }
+  ul { padding-left: 18px; margin: 5px 0; }
+  header.title { border-bottom: 3px solid #15233f; padding-bottom: 10px; margin-bottom: 6px; }
+</style>
+</head>
+<body>
+
+<header class="title">
+  <h1>Search Typeahead System</h1>
+  <p class="meta"><b>Project Report</b> &nbsp;·&nbsp; Kartikey (kartikey.24bcs10121@sst.scaler.com)
+     &nbsp;·&nbsp; Repo: github.com/Json604/hld_typeahead</p>
+</header>
+
+<p>A search typeahead / autocomplete service like the suggestion box on a search engine or
+e-commerce site. As the user types a prefix it returns the most popular matching queries;
+submitting a search records it and feeds back into popularity and trending. The emphasis is the
+backend data-system design: how query-count data is stored, how suggestions are served with low
+latency, how the cache is distributed with <b>consistent hashing</b>, how <b>trending</b> blends
+popularity with recency, and how <b>batch writes</b> keep write pressure off the primary store.</p>
+
+<p><span class="pill">Stack</span> Python + FastAPI + uvicorn · SQLite primary store ·
+in-memory prefix trie · in-process consistent-hash cache cluster · batch writer · sliding-window
+trending · vanilla-JS UI · pytest (40 tests).</p>
+
+<!-- ============================= 1. ARCHITECTURE ============================= -->
+<h2>1. Architecture</h2>
+
+<p>Three layers, each with one job. SQLite is the source of truth; everything fast sits in front
+of it. Writes never hit SQLite synchronously — they flow through the batch writer.</p>
+
+<pre>
+        BROWSER (static/)                         FASTAPI  (app/main.py + service.py)
+   +-------------------------+               +-------------------------------------------+
+   |  search box             |  GET /suggest |  SuggestionService.suggest(prefix, mode)  |
+   |  suggestion dropdown     | ------------> |   1. cache.get(key)  --- hit ---> return  |
+   |  trending panel         | <-- JSON ---- |   2. miss -> trie.suggest(prefix)         |
+   +-------------------------+               |   3. cache.set(key, result)               |
+            |  POST /search                  +-------------------------------------------+
+            v                                          |  (read path, lock-free / COW)
+   +------------------+   add()    +----------------------+   flush()   +------------------+
+   |   BatchWriter    | ---------> |  buffer {query:+N}   | ----------> |   SQLite (truth) |
+   | aggregates by q  |            |  flush by size/time  |             |  queries(q,count)|
+   +------------------+            +----------------------+             +--------+---------+
+            |  record()                                                          | on flush:
+            v                                          trie.update() + cache.invalidate(prefixes)
+   +------------------+                                                          |
+   |  TrendingTracker |  recency-aware ranking (enhanced mode, /trending)        v
+   +------------------+        +----------------- DISTRIBUTED CACHE --------------------+
+                              | HashRing(150 vnodes/node) -> cache-0 cache-1 cache-2 .. |
+                              | each node = LRU + TTL  (addressed only via the ring)    |
+                              +--------------------------------------------------------+
+</pre>
+
+<div class="two">
+  <div>
+    <h3>Components</h3>
+    <ul>
+      <li><b>SQLite — source of truth.</b> One table <code>queries(query PK, count)</code> with an
+        index on <code>count DESC</code>. Keeps read/write counters so write-reduction is provable.</li>
+      <li><b>Trie — fast index.</b> In memory, rebuilt from SQLite at startup. Each node caches the
+        top-K completions of its subtree, so <code>/suggest</code> is O(len(prefix)).</li>
+      <li><b>Distributed cache.</b> Caches the rendered suggestion list per prefix across N nodes
+        chosen by a consistent-hash ring; TTL + targeted invalidation keep it fresh.</li>
+      <li><b>Batch writer.</b> Buffers and aggregates searches, flushes by size/interval.</li>
+      <li><b>Trending tracker.</b> Sliding time-bucket window with exponential decay.</li>
+    </ul>
+  </div>
+  <div>
+    <h3>Request flow</h3>
+    <ul>
+      <li><b>Suggest:</b> normalise prefix → cache lookup → on miss walk the trie and cache the
+        result. Hot prefixes (the common case while typing) skip the trie entirely.</li>
+      <li><b>Search:</b> buffer <code>+1</code> + record recency; return the dummy
+        <code>"Searched"</code> response immediately with a best-known count.</li>
+      <li><b>Flush:</b> one SQLite transaction for all aggregated increments, then refresh trie
+        counts and invalidate the touched prefixes in the cache.</li>
+    </ul>
+  </div>
+</div>
+
+<figure>
+  <img src="../docs/screenshots/typeahead.png" alt="Typeahead UI" />
+  <figcaption>Live UI: prefix-highlighted dropdown ranked by search count, with a trending panel.</figcaption>
+</figure>
+
+<!-- ============================= 2. DATASET ============================= -->
+<h2 class="page-break">2. Dataset — source &amp; loading</h2>
+
+<p><b>Source:</b> Peter Norvig's <code>count_1w.txt</code> (norvig.com/ngrams) — 333,333 English
+words with real corpus frequencies, tab-separated <code>word&lt;TAB&gt;count</code>. It is open,
+needs no auth, and is already in the <code>query | count</code> shape the assignment asks for. The
+loader ingests the top <b>200,000</b> by default — well above the 100k floor.</p>
+
+<p><b>Loading</b> (<code>scripts/ingest_dataset.py</code>): downloads + caches the file, then bulk
+upserts into SQLite in 10k-row chunks (re-running is additive). An offline, deterministic Zipfian
+generator (<code>--synthetic</code>) lets the project run with no network.</p>
+
+<pre>python scripts/ingest_dataset.py                 # download real dataset -> data/typeahead.db
+python scripts/ingest_dataset.py --limit 150000  # cap rows
+python scripts/ingest_dataset.py --synthetic     # generated data only (offline)</pre>
+
+<p>Normalisation is defined in one place (<code>trim → collapse whitespace → lowercase</code>) so
+ingestion, search, cache keys and the trie all agree on what a query string is.</p>
+
+<!-- ============================= 3. API ============================= -->
+<h2>3. API documentation</h2>
+
+<table>
+  <tr><th>Method</th><th>Path</th><th>Purpose &amp; behaviour</th></tr>
+  <tr><td>GET</td><td><code>/suggest?q=&lt;prefix&gt;&amp;mode=basic|enhanced</code></td>
+      <td>Up to 10 suggestions for the prefix. <code>basic</code> = all-time count desc;
+          <code>enhanced</code> = recency-aware. Empty prefix → global top; unknown prefix → <code>[]</code>;
+          case-insensitive.</td></tr>
+  <tr><td>POST</td><td><code>/search</code> &nbsp;<code>{"query":"..."}</code></td>
+      <td>Submit a search. Returns <code>{"status":"Searched","query":..,"count":..}</code>. New query
+          inserted with count 1. Empty/whitespace → <code>400</code>.</td></tr>
+  <tr><td>GET</td><td><code>/trending?n=10</code></td>
+      <td>Top queries by recent, decayed activity.</td></tr>
+  <tr><td>GET</td><td><code>/cache/route?q=&lt;prefix&gt;</code></td>
+      <td>Debug: which cache node owns the key and whether it is currently a hit.</td></tr>
+  <tr><td>POST / DELETE</td><td><code>/cache/nodes/{name}</code></td>
+      <td>Add / remove a cache node; reports how many sample keys were remapped (consistent-hashing
+          evidence).</td></tr>
+  <tr><td>POST</td><td><code>/flush</code></td><td>Force the batch writer to drain now (demo/benchmark).</td></tr>
+  <tr><td>GET</td><td><code>/stats</code></td><td>Store / cache / batch / trending counters.</td></tr>
+  <tr><td>GET</td><td><code>/healthz</code></td><td>Liveness + indexed term count.</td></tr>
+</table>
+
+<pre>curl 'localhost:8000/suggest?q=app'
+curl 'localhost:8000/suggest?q=se&amp;mode=enhanced'
+curl -X POST localhost:8000/search -H 'content-type: application/json' -d '{"query":"iphone"}'
+curl 'localhost:8000/cache/route?q=iphone'</pre>
+<p>Interactive Swagger docs are auto-served at <code>/docs</code>.</p>
+
+<!-- ============================= 4. DESIGN CHOICES ============================= -->
+<h2 class="page-break">4. Design choices &amp; trade-offs</h2>
+
+<h3>4.1 Suggestions — trie with cached top-K</h3>
+<p>A SQL <code>LIKE 'pre%' ORDER BY count LIMIT 10</code> works but scans + sorts on every
+keystroke. Typeahead fires a request per character, so we want O(prefix) reads. Each trie node
+caches the top-K queries in its subtree → <code>/suggest</code> just walks the prefix and reads the
+cached list. <b>Trade-off:</b> ~185 MB / ~1.7 s to build the index for 200k terms, paid once at
+startup, in exchange for microsecond lookups.</p>
+<p><b>Exactness without rebuilds:</b> search counts only ever increase, so a rising query can only
+enter or climb a node's top-K. On update we re-offer the query along its path — no subtree
+recompute. <b>Concurrency:</b> cached lists are swapped <i>copy-on-write</i>, so a reader iterating
+<code>node.top</code> sees an immutable snapshot while the flush thread updates — no read lock.</p>
+
+<h3>4.2 Distributed cache &amp; consistent hashing</h3>
+<p>With <code>hash(key) % N</code> sharding, changing N (a node dies / you scale out) remaps almost
+every key and discards the warm cache. A <b>consistent-hash ring</b> places each node at 150 virtual
+points on a 64-bit ring; a key is owned by the first node clockwise, so a node change only moves the
+keys in that arc — on average <b>1/N</b>. Virtual nodes smooth the distribution (measured within
+~±30% of even). <b>Trade-off:</b> in-process cache nodes (LRU + TTL) keep the project dependency-free
+for local running, but they are addressed only through the ring exactly as Redis nodes would be —
+swapping in real Redis is a drop-in change behind <code>CacheCluster</code>.</p>
+
+<h3>4.3 Batch writes</h3>
+<p><code>POST /search</code> never writes to SQLite. It buffers an increment keyed by query (so 50
+searches for <code>iphone</code> collapse to <code>{"iphone":50}</code>) and flushes when the buffer
+hits <code>BATCH_MAX_SIZE</code> distinct queries or every <code>BATCH_FLUSH_INTERVAL</code> seconds.
+<b>Concurrency:</b> the buffer is lock-guarded, but the slow flush (SQLite + trie refresh) runs on a
+snapshot <i>outside</i> the lock, so request threads aren't blocked.
+<b>Failure trade-off (deliberate):</b> anything still buffered when the process crashes is lost — at
+most a few seconds of an approximate popularity counter, an acceptable trade for ~99% fewer writes.
+We flush on graceful shutdown to shrink the window; the durable upgrade is an append-only WAL
+(append → ack → aggregate, replay on restart), at the cost of one sequential write per search.</p>
+
+<h3>4.4 Trending — recency-aware ranking (same suggest API)</h3>
+<p>Each query keeps a sparse <code>{time-bucket → count}</code> map (60 one-minute buckets over a
+1-hour window); recording is O(1) and old buckets prune lazily. A query's recency score weights each
+bucket by exponential decay on age (15-min half-life). Enhanced suggestions rank by
+<code>log10(1 + all_time_count) + recency_weight · recency_score</code> — the log keeps an evergreen
+query from being swamped by a small burst while letting a genuine surge climb.</p>
+<ul>
+  <li><b>No stale rankings:</b> the sliding window + decay let a query that was hot an hour ago fall
+      out on its own — no manual expiry.</li>
+  <li><b>Anti-gaming:</b> the decayed score is passed through <code>sqrt</code> (volume is
+      <i>sublinear</i> — 1,000 bot searches ≈ 32, not 1,000) and multiplied by a <i>consistency</i>
+      factor that rewards activity spread across buckets, so a single-minute spike scores far below
+      the same volume sustained over time.</li>
+  <li><b>Trade-off:</b> buckets + decay are cheap and need no background job, but recency is
+      approximate at bucket granularity; tighter freshness = smaller buckets = more memory/CPU.</li>
+</ul>
+<div class="callout"><b>Demonstrated difference:</b> surging an obscure term <code>sequoia</code>
+under prefix <code>se</code> leaves <code>mode=basic</code> unchanged (nowhere near the all-time top)
+while <code>mode=enhanced</code> ranks it <b>#1</b> and it tops <code>/trending</code>.</div>
+
+<h3>4.5 Edge cases handled</h3>
+<p>Empty/missing prefix → global top · mixed case &amp; whitespace → normalised · very long /
+unknown prefix → empty, no scan · empty search → 400 · brand-new query → inserted with count 1 and
+immediately suggestible after flush.</p>
+
+<!-- ============================= 5. PERFORMANCE ============================= -->
+<h2>5. Performance report</h2>
+
+<p>Measured with <code>scripts/benchmark.py</code> against the 200k dataset on a MacBook Air
+(5,000 suggest requests/pass, 2,000 searches). Reproduce: start the server, run the script — it also
+writes <code>bench_results.json</code>.</p>
+
+<table>
+  <tr><th>Metric</th><th class="num">Value</th><th>Notes</th></tr>
+  <tr><td>/suggest latency — cache hit (p50 / p95 / p99)</td><td class="num">0.36 / 0.40 / 0.52 ms</td>
+      <td>served from the distributed cache</td></tr>
+  <tr><td>/suggest latency — cache miss → trie (p50 / p95 / p99)</td><td class="num">0.39 / 0.47 / 0.66 ms</td>
+      <td>trie walk, O(len(prefix))</td></tr>
+  <tr><td>Cache hit rate (warm)</td><td class="num">~79%</td><td>repeated-prefix workload</td></tr>
+  <tr><td>Batch write reduction</td><td class="num"><b>99%</b></td><td>2,000 searches → 20 row writes</td></tr>
+  <tr><td>Consistent-hashing keys moved on add/remove node</td><td class="num">~149 / 702 (~21%)</td>
+      <td>≈ 1/N; the other ~79% stay warm</td></tr>
+  <tr><td>Index build at startup</td><td class="num">~1.7 s, ~185 MB</td><td>200k terms</td></tr>
+  <tr><td>Test suite</td><td class="num">40 passing</td><td>trie, hashing, batch, trending, API</td></tr>
+</table>
+
+<div class="callout"><b>Honest reading.</b> At this dataset size the trie alone already answers in
+microseconds, so the cache's raw latency win is small. Its real value is (a) offloading repeated
+work under load, (b) being where the <i>distributed + consistent-hashing</i> requirement lives, and
+(c) absorbing the heavier <code>enhanced</code> ranking computation. Latency at this scale is
+dominated by HTTP/framework overhead, not the lookup.</div>
+
+<h3>Running it</h3>
+<pre>./run.sh                 # venv + deps + ingest (first run) + start server on :8000
+python -m pytest -q      # 40 tests
+python scripts/benchmark.py   # performance + consistent-hashing evidence</pre>
+
+</body>
+</html>
