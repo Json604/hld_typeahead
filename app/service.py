@@ -6,6 +6,7 @@ doesn't change. Keeping the seam here is deliberate.
 """
 from __future__ import annotations
 
+import math
 import threading
 
 from app import config
@@ -13,6 +14,7 @@ from app.batch_writer import BatchWriter
 from app.cache.cluster import CacheCluster
 from app.cache.node import _MISS
 from app.db import Store
+from app.trending import TrendingTracker
 from app.trie import Trie
 
 
@@ -26,6 +28,7 @@ class SuggestionService:
         self.store = store
         self.trie = trie
         self.cache = cache or CacheCluster()
+        self.trending = TrendingTracker()
         self._lock = threading.Lock()
         self.writer = BatchWriter(
             self._flush_batch,
@@ -55,10 +58,31 @@ class SuggestionService:
         if cached is not _MISS:
             return cached[:limit]
 
-        rows = self.trie.suggest(prefix, limit)
-        result = [{"query": q, "count": c} for q, c in rows]
+        if mode == "enhanced":
+            result = self._suggest_enhanced(prefix, limit)
+        else:
+            rows = self.trie.suggest(prefix, limit)
+            result = [{"query": q, "count": c} for q, c in rows]
         self.cache.set(key, result)
         return result
+
+    def _suggest_enhanced(self, prefix: str, limit: int) -> list[dict]:
+        """Recency-aware ranking. Candidate set = the historical top for the
+        prefix PLUS any recently-trending queries that match it (so a surging
+        query that isn't yet in the all-time top still surfaces). Each candidate
+        is re-scored by historical baseline + decayed recency."""
+        candidates: dict[str, int] = {}
+        for q, c in self.trie.suggest(prefix, limit * 3):
+            candidates[q] = c
+        for q in self.trending.active_with_prefix(prefix):
+            if q not in candidates:
+                candidates[q] = self.trie.count_of(q)  # 0 if brand-new
+
+        def combined(q: str, hist: int) -> float:
+            return math.log10(1 + hist) + self.trending.recency_score(q)
+
+        ranked = sorted(candidates.items(), key=lambda kv: (-combined(*kv), kv[0]))
+        return [{"query": q, "count": c} for q, c in ranked[:limit]]
 
     def _invalidate_prefixes(self, query: str) -> None:
         """A search for `query` changes suggestions for every prefix of it.
@@ -84,6 +108,7 @@ class SuggestionService:
         if not q:
             raise ValueError("empty query")
         self.writer.add(q)
+        self.trending.record(q)
         count = self.trie.count_of(q) + self.writer.pending(q)
         return {"status": "Searched", "query": q, "count": count}
 
@@ -103,4 +128,8 @@ class SuggestionService:
             "trie_terms": self.trie.size(),
             "cache": self.cache.stats(),
             "batch": self.writer.stats(),
+            "trending_tracked": self.trending.tracked_queries(),
         }
+
+    def trending_now(self, n: int = None) -> list[dict]:
+        return self.trending.top(n or config.MAX_SUGGESTIONS)

@@ -89,6 +89,12 @@ def remove_cache_node(name: str):
     return svc().cache.remove_node(name, sample_keys=_sample_keys())
 
 
+@app.get("/trending")
+def trending(n: int = Query(default=config.MAX_SUGGESTIONS, ge=1, le=50)):
+    """Top queries by recent, decayed activity (recency-aware)."""
+    return {"trending": svc().trending_now(n)}
+
+
 @app.post("/flush")
 def flush():
     """Force the batch writer to drain now (handy for demos/benchmarks)."""
