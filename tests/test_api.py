@@ -66,3 +66,34 @@ def test_search_inserts_new_query_with_count_1(client):
 
 def test_search_rejects_empty_query(client):
     assert client.post("/search", json={"query": "   "}).status_code == 400
+
+
+def test_enhanced_mode_promotes_recently_searched(client):
+    # "apple" (100) outranks "app" (70) by all-time count...
+    basic = client.get("/suggest", params={"q": "app", "mode": "basic"}).json()
+    assert basic["suggestions"][0]["query"] == "apple"
+    # ...but a burst of searches on "app" should lift it under enhanced ranking.
+    for _ in range(25):
+        client.post("/search", json={"query": "app"})
+    enhanced = client.get("/suggest", params={"q": "app", "mode": "enhanced"}).json()
+    assert enhanced["suggestions"][0]["query"] == "app"
+    # basic ranking still leads with the all-time most popular.
+    basic2 = client.get("/suggest", params={"q": "app", "mode": "basic"}).json()
+    assert basic2["suggestions"][0]["query"] == "apple"
+
+
+def test_trending_endpoint_reflects_recent_searches(client):
+    for _ in range(10):
+        client.post("/search", json={"query": "banana"})
+    trending = client.get("/trending").json()["trending"]
+    assert trending and trending[0]["query"] == "banana"
+
+
+def test_cache_route_reports_node(client):
+    r = client.get("/cache/route", params={"q": "app"}).json()
+    assert r["node"].startswith("cache-")
+
+
+def test_stats_exposes_all_subsystems(client):
+    s = client.get("/stats").json()
+    assert {"store", "cache", "batch", "trie_terms"} <= set(s)
